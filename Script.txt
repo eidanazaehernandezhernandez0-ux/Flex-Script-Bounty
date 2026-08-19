@@ -1,0 +1,1667 @@
+-- Flex_UI v6.0 - Delta Executor Edition
+-- Fully Rewritten with All Requested Features
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- ========== CONFIGURACIÓN CON SISTEMA DE SAVE/LOAD ==========
+local ConfigFolder = "FlexUI_Config"
+local ConfigFile = "FlexUI_Config_v6.json"
+
+local DefaultConfig = {
+    -- Todo desactivado por defecto (primera vez)
+    AutoBounty = false,
+    AutoBountyTarget = nil, -- Jugador específico seleccionado
+    MinLevel = 2400,
+    HitboxExpander = false,
+    AutoAim = false,
+    FastAttack = false,
+    AutoSkills = false,
+    AutoCombat = false, -- Nuevo: Auto combat al inicio
+    AutoFruitSkills = false, -- Nuevo: Auto skills de fruta
+    TriangleMovement = false,
+    SafeZoneCheck = false,
+    SafeZoneHealth = 2000, -- Nuevo: Vida para safe zone
+    ReturnHealth = 9000, -- Nuevo: Vida para volver a pelear
+    PvPCheck = false,
+    AutoPvPOnDeath = false, -- Nuevo: Auto PVP al morir
+    ESPName = false,
+    ESPBounty = false,
+    ESPLevel = false,
+    ESPTeam = false,
+    ESPHealth = false, -- Nuevo: ESP de vida
+    ESPInfiniteRange = true, -- Nuevo: ESP infinito
+    ServerHop = false,
+    ServerHopInterval = 360,
+    SafeZoneBeforeHop = 30,
+    LowHealthTP = 100,
+    SkyPos = Vector3.new(0, 2000, 0),
+    SafeZonePos = Vector3.new(0, 1500, 0),
+    UsePortals = false,
+    PortalMaxDistance = 3000,
+    PortalEnemyRadius = 500,
+    -- Nuevos: Auto Haki inteligente
+    AutoHaki = false,
+    AutoKen = false,
+    AutoBuso = false,
+    HakiRange = 1000, -- 1km para activar haki
+    -- Nuevos: Auto V3/V4
+    AutoV3 = false,
+    AutoV4 = false,
+    V4Interval = 30, -- Cada cuanto activar V4
+    -- Nuevo: Auto Dodge
+    AutoDodge = false,
+    DodgeRange = 30,
+    -- Nuevo: Auto Fruit Switch
+    AutoFruitSwitch = false,
+}
+
+-- Intentar cargar config guardada
+local Config = {}
+local function LoadConfig()
+    local success, result = pcall(function()
+        if isfolder(ConfigFolder) then
+            local file = readfile(ConfigFolder .. "/" .. ConfigFile)
+            if file then
+                return HttpService:JSONDecode(file)
+            end
+        end
+        return nil
+    end)
+    
+    if success and result then
+        -- Fusionar con defaults para nuevas keys
+        for key, value in pairs(DefaultConfig) do
+            if result[key] == nil then
+                result[key] = value
+            end
+        end
+        Config = result
+        print("Configuración cargada correctamente")
+    else
+        Config = table.clone(DefaultConfig)
+        print("Primera vez usando el script - todo desactivado")
+    end
+end
+
+local function SaveConfig()
+    local success, err = pcall(function()
+        if not isfolder(ConfigFolder) then
+            makefolder(ConfigFolder)
+        end
+        writefile(ConfigFolder .. "/" .. ConfigFile, HttpService:JSONEncode(Config))
+    end)
+    if success then
+        print("Configuración guardada correctamente")
+        return true
+    else
+        warn("Error guardando config:", err)
+        return false
+    end
+end
+
+-- Cargar config al inicio
+LoadConfig()
+
+-- ========== VARIABLES GLOBALES ==========
+local ScriptRunning = true
+local IsMinimized = false
+local CurrentTarget = nil
+local SelectedPlayer = nil -- Para Player List
+local ESPObjects = {}
+local PlayerListButtons = {} -- Para la lista de jugadores
+local MeleeSkills = {"Z", "X", "C"}
+local FruitSkills = {"F", "V", "C", "X", "Z"} -- Todas las skills de fruta
+local CurrentSkillSet = MeleeSkills
+local SkillIndex = 1
+local LastSkillTime = 0
+local IsUsingSkill = false
+local ServerHopTimer = tick()
+local IsInSafeZoneBeforeHop = false
+local MovementAngle = 0
+local IsInSafeZone = false
+local LastV4Activation = 0
+local CombatTool = nil
+local FruitTool = nil
+local IsDead = false
+
+-- ========== HABILIDADES QUE SE PUEDEN ESQUIVAR (DODGEABLE) ==========
+local DodgeableAbilities = {
+    -- Proyectiles que se pueden esquivar con Instinct
+    "Dragon Rush", "Dragon Breath", "Dragon Talon", "Dragon C",
+    "Dough Barrage", "Dough X", "Dough C",
+    "Ice Dragon", "Ice Spear", "Ice X", "Ice C",
+    "Light Beam", "Light Kick", "Light X", "Light C", "Light V",
+    "Flame Dragon", "Flame Pillar", "Flame X", "Flame C",
+    "Dark Ball", "Dark X", "Dark C",
+    "Sand X", "Sand C", "Sand V",
+    "String X", "String C",
+    "Rumble Dragon", "Rumble X", "Rumble C", "Rumble V",
+    "Magma X", "Magma C", "Magma V",
+    "Blizzard X", "Blizzard C", "Blizzard V",
+    "Spirit X", "Spirit C", "Spirit V",
+    "Venom X", "Venom C", "Venom V",
+    "Shadow X", "Shadow C", "Shadow V",
+    "Phoenix X", "Phoenix C", "Phoenix V",
+    "Buddha X", "Buddha C",
+    "Portal X", "Portal C",
+    -- Ataques de estilos de pelea
+    "Dragon Talon X", "Dragon Talon C",
+    "Superhuman C", "Superhuman V",
+    "Death Step C", "Death Step V",
+    "Sharkman Karate C", "Sharkman Karate V",
+    "Electric Claw C", "Electric Claw V",
+    "Godhuman C", "Godhuman V",
+    "Sanguine Art C", "Sanguine Art V",
+}
+
+-- ========== SISTEMA DE HAKI INTELIGENTE ==========
+local function ActivateBuso()
+    pcall(function()
+        ReplicatedStorage.Remotes.CommF_:InvokeServer("Buso")
+    end)
+end
+
+local function ActivateKen()
+    pcall(function()
+        ReplicatedStorage.Remotes.CommF_:InvokeServer("Ken")
+    end)
+end
+
+local function EnablePvP()
+    pcall(function()
+        ReplicatedStorage.Remotes.CommF_:InvokeServer("EnablePvP")
+    end)
+end
+
+local function ActivateAllHaki()
+    if Config.AutoBuso then ActivateBuso() end
+    if Config.AutoKen then ActivateKen() end
+    if Config.AutoPvPOnDeath then EnablePvP() end
+end
+
+-- Auto Haki cuando hay enemigos cerca (1km)
+spawn(function()
+    while ScriptRunning do
+        if Config.AutoHaki then
+            local nearestPlayer = nil
+            local nearestDist = Config.HakiRange
+            
+            for _, player in pairs(Players:GetPlayers()) do
+                if player ~= LocalPlayer and player.Team ~= LocalPlayer.Team then
+                    if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+                        local dist = (player.Character.HumanoidRootPart.Position - HumanoidRootPart.Position).Magnitude
+                        if dist < nearestDist then
+                            nearestDist = dist
+                            nearestPlayer = player
+                        end
+                    end
+                end
+            end
+            
+            if nearestPlayer then
+                ActivateAllHaki()
+            end
+        end
+        wait(1)
+    end
+end)
+
+-- Refrescar haki cada 30 segundos
+spawn(function()
+    while ScriptRunning do
+        wait(30)
+        if Config.AutoHaki then
+            ActivateAllHaki()
+        end
+    end
+end)
+
+-- ========== AUTO COMBAT AL INICIAR ==========
+local function EquipCombat()
+    pcall(function()
+        local backpack = LocalPlayer:FindFirstChild("Backpack")
+        if backpack then
+            for _, tool in pairs(backpack:GetChildren()) do
+                if tool:IsA("Tool") and (tool.Name:find("Combat") or tool.Name:find("Melee")) then
+                    CombatTool = tool
+                    LocalPlayer.Character.Humanoid:EquipTool(tool)
+                    break
+                end
+            end
+        end
+    end)
+end
+
+-- ========== AUTO V3/V4 ==========
+local function ActivateV3()
+    pcall(function()
+        -- Activar V3 según la raza
+        local race = LocalPlayer.Data.Race.Value
+        ReplicatedStorage.Remotes.CommE:FireServer("ActivateAbility", race .. "V3")
+    end)
+end
+
+local function ActivateV4()
+    pcall(function()
+        local currentTime = tick()
+        if currentTime - LastV4Activation >= Config.V4Interval then
+            ReplicatedStorage.Remotes.CommE:FireServer("ActivateAbility", "V4")
+            LastV4Activation = currentTime
+        end
+    end)
+end
+
+spawn(function()
+    while ScriptRunning do
+        if Config.AutoV3 then
+            ActivateV3()
+        end
+        if Config.AutoV4 then
+            ActivateV4()
+        end
+        wait(5)
+    end
+end)
+
+-- ========== AUTO DODGE INTELIGENTE ==========
+local function DetectAndDodge()
+    if not Config.AutoDodge then return end
+    
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Team ~= LocalPlayer.Team then
+            if player.Character then
+                -- Detectar animaciones de ataque
+                local humanoid = player.Character:FindFirstChild("Humanoid")
+                if humanoid then
+                    -- Verificar si está usando una habilidad
+                    for _, anim in pairs(humanoid:GetPlayingAnimationTracks()) do
+                        local animName = anim.Name
+                        for _, dodgeable in pairs(DodgeableAbilities) do
+                            if animName:find(dodgeable) or anim.Animation.AnimationId:find(dodgeable) then
+                                -- Esquivar usando dash o soru
+                                pcall(function()
+                                    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Q, false, game)
+                                    wait(0.1)
+                                    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Q, false, game)
+                                end)
+                                return
+                            end
+                        end
+                    end
+                end
+                
+                -- Detectar proyectiles cercanos
+                for _, obj in pairs(Workspace:GetChildren()) do
+                    if obj:IsA("BasePart") and obj.Name:find("Projectile") or obj.Name:find("Attack") then
+                        local dist = (obj.Position - HumanoidRootPart.Position).Magnitude
+                        if dist < Config.DodgeRange then
+                            -- Esquivar
+                            pcall(function()
+                                local randomDir = Vector3.new(math.random(-1,1), 0, math.random(-1,1)).Unit * 50
+                                HumanoidRootPart.CFrame = HumanoidRootPart.CFrame + randomDir
+                            end)
+                            return
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- ========== ESPERAR PERSONAJE CON SISTEMA DE REVIVIR ==========
+local Character = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
+local HumanoidRootPart = Character:WaitForChild("HumanoidRootPart")
+local Humanoid = Character:WaitForChild("Humanoid")
+
+-- Sistema de respawn robusto
+LocalPlayer.CharacterAdded:Connect(function(newChar)
+    Character = newChar
+    HumanoidRootPart = Character:WaitForChild("HumanoidRootPart")
+    Humanoid = Character:WaitForChild("Humanoid")
+    IsDead = false
+    
+    wait(2)
+    
+    -- Reactivar todo después de morir
+    if Config.AutoHaki then
+        ActivateAllHaki()
+    end
+    
+    if Config.AutoCombat then
+        EquipCombat()
+    end
+    
+    if Config.AutoPvPOnDeath then
+        EnablePvP()
+    end
+    
+    -- Reconectar evento de muerte
+    Humanoid.Died:Connect(function()
+        IsDead = true
+        CurrentTarget = nil
+        IsInSafeZone = false
+    end)
+end)
+
+-- Conectar evento de muerte inicial
+Humanoid.Died:Connect(function()
+    IsDead = true
+    CurrentTarget = nil
+    IsInSafeZone = false
+end)
+
+-- ========== PORTALES ==========
+local Portals = {
+    Mansion = Vector3.new(-12471, 374, -7551),
+    Hydra = Vector3.new(5745, 610, -267),
+    Castle = Vector3.new(-5074, 314, -3155),
+    GreatTree = Vector3.new(2821, 422, -1611),
+    FloatingTurtle = Vector3.new(-12428, 331, -7555),
+    DarkArena = Vector3.new(3794, 84, -4301),
+    GreenZone = Vector3.new(-2372, 73, -3167),
+    SnowMountain = Vector3.new(560, 401, -1930),
+    HotIsland = Vector3.new(-5505, 890, -1686),
+    ColdIsland = Vector3.new(-6161, 13, -1823),
+    MarineFortress = Vector3.new(-4505, 20, 4265),
+    Skylands = Vector3.new(-4607, 900, -1836),
+    Prison = Vector3.new(4873, 6, 736),
+    Colosseum = Vector3.new(-1542, 7, -2984)
+}
+
+-- ========== CREAR UI ==========
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "FlexUI_v6"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.Parent = game.CoreGui
+
+-- Frame principal
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Size = UDim2.new(0, 600, 0, 400)
+MainFrame.Position = UDim2.new(0.5, -300, 0.5, -200)
+MainFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+MainFrame.BackgroundTransparency = 0.1
+MainFrame.BorderSizePixel = 0
+MainFrame.Parent = ScreenGui
+
+local MainCorner = Instance.new("UICorner")
+MainCorner.CornerRadius = UDim.new(0, 15)
+MainCorner.Parent = MainFrame
+
+-- Stroke
+local MainStroke = Instance.new("UIStroke")
+MainStroke.Color = Color3.fromRGB(150, 70, 220)
+MainStroke.Thickness = 2
+MainStroke.Parent = MainFrame
+
+-- Top Bar
+local TopBar = Instance.new("Frame")
+TopBar.Name = "TopBar"
+TopBar.Size = UDim2.new(1, 0, 0, 50)
+TopBar.BackgroundColor3 = Color3.fromRGB(30, 30, 45)
+TopBar.BorderSizePixel = 0
+TopBar.Parent = MainFrame
+
+local TopCorner = Instance.new("UICorner")
+TopCorner.CornerRadius = UDim.new(0, 15)
+TopCorner.Parent = TopBar
+
+-- Título
+local Title = Instance.new("TextLabel")
+Title.Name = "Title"
+Title.Size = UDim2.new(0.4, 0, 1, 0)
+Title.Position = UDim2.new(0, 15, 0, 0)
+Title.BackgroundTransparency = 1
+Title.Text = "Flex_UI v6.0"
+Title.TextColor3 = Color3.fromRGB(255, 215, 0)
+Title.TextSize = 26
+Title.Font = Enum.Font.GothamBlack
+Title.TextXAlignment = Enum.TextXAlignment.Left
+Title.Parent = TopBar
+
+-- Botón Minimizar
+local MinBtn = Instance.new("TextButton")
+MinBtn.Name = "MinBtn"
+MinBtn.Size = UDim2.new(0, 40, 0, 40)
+MinBtn.Position = UDim2.new(1, -90, 0, 5)
+MinBtn.BackgroundColor3 = Color3.fromRGB(255, 200, 0)
+MinBtn.BorderSizePixel = 0
+MinBtn.Text = "-"
+MinBtn.TextColor3 = Color3.fromRGB(0, 0, 0)
+MinBtn.TextSize = 28
+MinBtn.Font = Enum.Font.GothamBold
+MinBtn.Parent = TopBar
+
+local MinCorner = Instance.new("UICorner")
+MinCorner.CornerRadius = UDim.new(0, 10)
+MinCorner.Parent = MinBtn
+
+-- Botón Cerrar
+local CloseBtn = Instance.new("TextButton")
+CloseBtn.Name = "CloseBtn"
+CloseBtn.Size = UDim2.new(0, 40, 0, 40)
+CloseBtn.Position = UDim2.new(1, -45, 0, 5)
+CloseBtn.BackgroundColor3 = Color3.fromRGB(255, 50, 100)
+CloseBtn.BorderSizePixel = 0
+CloseBtn.Text = "X"
+CloseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+CloseBtn.TextSize = 20
+CloseBtn.Font = Enum.Font.GothamBold
+CloseBtn.Parent = TopBar
+
+local CloseCorner = Instance.new("UICorner")
+CloseCorner.CornerRadius = UDim.new(0, 10)
+CloseCorner.Parent = CloseBtn
+
+-- Contenido
+local Content = Instance.new("Frame")
+Content.Name = "Content"
+Content.Size = UDim2.new(1, -20, 1, -70)
+Content.Position = UDim2.new(0, 10, 0, 60)
+Content.BackgroundTransparency = 1
+Content.Parent = MainFrame
+
+-- Tabs Container (5 tabs ahora)
+local TabContainer = Instance.new("Frame")
+TabContainer.Name = "Tabs"
+TabContainer.Size = UDim2.new(1, 0, 0, 40)
+TabContainer.BackgroundTransparency = 1
+TabContainer.Parent = Content
+
+-- Función para crear tabs
+local function CreateTab(name, position, width)
+    local tab = Instance.new("TextButton")
+    tab.Name = "Tab" .. name
+    tab.Size = UDim2.new(width, -5, 1, 0)
+    tab.Position = position
+    tab.BackgroundColor3 = Color3.fromRGB(60, 40, 90)
+    tab.BorderSizePixel = 0
+    tab.Text = name
+    tab.TextColor3 = Color3.fromRGB(255, 255, 255)
+    tab.TextSize = 13
+    tab.Font = Enum.Font.GothamBold
+    tab.Parent = TabContainer
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 8)
+    corner.Parent = tab
+    
+    return tab
+end
+
+-- Crear 5 tabs
+local TabAuto = CreateTab("Auto Bounty", UDim2.new(0, 0, 0, 0), 0.2)
+local TabESP = CreateTab("ESP", UDim2.new(0.2, 5, 0, 0), 0.2)
+local TabPlayerList = CreateTab("Player List", UDim2.new(0.4, 5, 0, 0), 0.2) -- NUEVO
+local TabHaki = CreateTab("Haki/V3/V4", UDim2.new(0.6, 5, 0, 0), 0.2) -- NUEVO
+local TabSettings = CreateTab("Settings", UDim2.new(0.8, 5, 0, 0), 0.2) -- NUEVO
+
+-- ========== SCROLLS ==========
+local Scrolls = {}
+
+local function CreateScroll(name)
+    local scroll = Instance.new("ScrollingFrame")
+    scroll.Name = "Scroll" .. name
+    scroll.Size = UDim2.new(1, 0, 1, -45)
+    scroll.Position = UDim2.new(0, 0, 0, 45)
+    scroll.BackgroundColor3 = Color3.fromRGB(40, 30, 60)
+    scroll.BackgroundTransparency = 0.3
+    scroll.BorderSizePixel = 0
+    scroll.ScrollBarThickness = 6
+    scroll.CanvasSize = UDim2.new(0, 0, 0, 800)
+    scroll.Visible = false
+    scroll.Parent = Content
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0, 10)
+    corner.Parent = scroll
+    
+    Scrolls[name] = scroll
+    return scroll
+end
+
+CreateScroll("Auto")
+CreateScroll("ESP")
+CreateScroll("PlayerList")
+CreateScroll("Haki")
+CreateScroll("Settings")
+
+-- ========== SISTEMA DE TOGGLES MEJORADO ==========
+local ToggleButtons = {}
+
+local function CreateToggle(parent, name, posY, configKey, callback)
+    local Frame = Instance.new("Frame")
+    Frame.Name = configKey .. "Frame"
+    Frame.Size = UDim2.new(1, -20, 0, 45)
+    Frame.Position = UDim2.new(0, 10, 0, posY)
+    Frame.BackgroundTransparency = 1
+    Frame.Parent = parent
+    
+    local Label = Instance.new("TextLabel")
+    Label.Name = "Label"
+    Label.Size = UDim2.new(0.65, 0, 1, 0)
+    Label.BackgroundTransparency = 1
+    Label.Text = name
+    Label.TextColor3 = Color3.fromRGB(255, 255, 255)
+    Label.TextSize = 14
+    Label.Font = Enum.Font.GothamBold
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Frame
+    
+    local Btn = Instance.new("TextButton")
+    Btn.Name = "Btn"
+    Btn.Size = UDim2.new(0, 80, 0, 32)
+    Btn.Position = UDim2.new(1, -85, 0.5, -16)
+    Btn.BackgroundColor3 = Config[configKey] and Color3.fromRGB(0, 255, 100) or Color3.fromRGB(120, 120, 120)
+    Btn.BorderSizePixel = 0
+    Btn.Text = Config[configKey] and "ON" or "OFF"
+    Btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    Btn.TextSize = 14
+    Btn.Font = Enum.Font.GothamBlack
+    Btn.Parent = Frame
+    
+    local BtnCorner = Instance.new("UICorner")
+    BtnCorner.CornerRadius = UDim.new(0, 8)
+    BtnCorner.Parent = Btn
+    
+    local BtnStroke = Instance.new("UIStroke")
+    BtnStroke.Color = Config[configKey] and Color3.fromRGB(0, 200, 80) or Color3.fromRGB(80, 80, 80)
+    BtnStroke.Thickness = 2
+    BtnStroke.Parent = Btn
+    
+    ToggleButtons[configKey] = Btn
+    
+    Btn.MouseButton1Click:Connect(function()
+        Config[configKey] = not Config[configKey]
+        local newState = Config[configKey]
+        Btn.BackgroundColor3 = newState and Color3.fromRGB(0, 255, 100) or Color3.fromRGB(120, 120, 120)
+        Btn.Text = newState and "ON" or "OFF"
+        BtnStroke.Color = newState and Color3.fromRGB(0, 200, 80) or Color3.fromRGB(80, 80, 80)
+        
+        if callback then
+            callback(newState)
+        end
+        
+        print(configKey .. ": " .. tostring(newState))
+    end)
+    
+    return Btn
+end
+
+-- ========== TAB AUTO BOUNTY ==========
+local ScrollAuto = Scrolls["Auto"]
+CreateToggle(ScrollAuto, "Auto Bounty (2400+)", 10, "AutoBounty")
+CreateToggle(ScrollAuto, "Auto Bounty Target Only", 60, "AutoBountyTarget")
+CreateToggle(ScrollAuto, "Use Portals", 110, "UsePortals")
+CreateToggle(ScrollAuto, "Safe Zone Check", 160, "SafeZoneCheck")
+CreateToggle(ScrollAuto, "PvP Check", 210, "PvPCheck")
+CreateToggle(ScrollAuto, "Hitbox Expander", 260, "HitboxExpander")
+CreateToggle(ScrollAuto, "Auto Aim", 310, "AutoAim")
+CreateToggle(ScrollAuto, "Fast Attack", 360, "FastAttack")
+CreateToggle(ScrollAuto, "Auto Skills", 410, "AutoSkills")
+CreateToggle(ScrollAuto, "Auto Fruit Skills", 460, "AutoFruitSkills")
+CreateToggle(ScrollAuto, "Auto Combat Equip", 510, "AutoCombat")
+CreateToggle(ScrollAuto, "360 Movement", 560, "TriangleMovement")
+CreateToggle(ScrollAuto, "Auto Dodge", 610, "AutoDodge")
+CreateToggle(ScrollAuto, "Server Hop (6min)", 660, "ServerHop")
+
+-- Sliders para valores
+local function CreateSlider(parent, name, posY, min, max, configKey, suffix)
+    local Frame = Instance.new("Frame")
+    Frame.Name = configKey .. "SliderFrame"
+    Frame.Size = UDim2.new(1, -20, 0, 50)
+    Frame.Position = UDim2.new(0, 10, 0, posY)
+    Frame.BackgroundTransparency = 1
+    Frame.Parent = parent
+    
+    local Label = Instance.new("TextLabel")
+    Label.Name = "Label"
+    Label.Size = UDim2.new(1, 0, 0, 20)
+    Label.BackgroundTransparency = 1
+    Label.Text = name .. ": " .. Config[configKey] .. (suffix or "")
+    Label.TextColor3 = Color3.fromRGB(255, 215, 0)
+    Label.TextSize = 13
+    Label.Font = Enum.Font.GothamBold
+    Label.TextXAlignment = Enum.TextXAlignment.Left
+    Label.Parent = Frame
+    
+    local SliderBg = Instance.new("Frame")
+    SliderBg.Name = "SliderBg"
+    SliderBg.Size = UDim2.new(1, 0, 0, 8)
+    SliderBg.Position = UDim2.new(0, 0, 0, 30)
+    SliderBg.BackgroundColor3 = Color3.fromRGB(60, 60, 80)
+    SliderBg.BorderSizePixel = 0
+    SliderBg.Parent = Frame
+    
+    local SliderCorner = Instance.new("UICorner")
+    SliderCorner.CornerRadius = UDim.new(0, 4)
+    SliderCorner.Parent = SliderBg
+    
+    local SliderFill = Instance.new("Frame")
+    SliderFill.Name = "SliderFill"
+    SliderFill.Size = UDim2.new((Config[configKey] - min) / (max - min), 0, 1, 0)
+    SliderFill.BackgroundColor3 = Color3.fromRGB(150, 70, 220)
+    SliderFill.BorderSizePixel = 0
+    SliderFill.Parent = SliderBg
+    
+    local SliderFillCorner = Instance.new("UICorner")
+    SliderFillCorner.CornerRadius = UDim.new(0, 4)
+    SliderFillCorner.Parent = SliderFill
+    
+    -- Input numérico
+    local InputBox = Instance.new("TextBox")
+    InputBox.Name = "InputBox"
+    InputBox.Size = UDim2.new(0, 80, 0, 25)
+    InputBox.Position = UDim2.new(1, -85, 0, 0)
+    InputBox.BackgroundColor3 = Color3.fromRGB(50, 50, 70)
+    InputBox.Text = tostring(Config[configKey])
+    InputBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+    InputBox.TextSize = 12
+    InputBox.Font = Enum.Font.GothamBold
+    InputBox.Parent = Frame
+    
+    local InputCorner = Instance.new("UICorner")
+    InputCorner.CornerRadius = UDim.new(0, 6)
+    InputCorner.Parent = InputBox
+    
+    InputBox.FocusLost:Connect(function()
+        local num = tonumber(InputBox.Text)
+        if num then
+            Config[configKey] = math.clamp(num, min, max)
+            Label.Text = name .. ": " .. Config[configKey] .. (suffix or "")
+            SliderFill.Size = UDim2.new((Config[configKey] - min) / (max - min), 0, 1, 0)
+        end
+        InputBox.Text = tostring(Config[configKey])
+    end)
+    
+    return Frame
+end
+
+CreateSlider(ScrollAuto, "Safe Zone HP", 720, 100, 5000, "SafeZoneHealth", " HP")
+CreateSlider(ScrollAuto, "Return HP", 780, 1000, 20000, "ReturnHealth", " HP")
+
+-- ========== TAB ESP ==========
+local ScrollESP = Scrolls["ESP"]
+CreateToggle(ScrollESP, "ESP Name", 10, "ESPName")
+CreateToggle(ScrollESP, "ESP Bounty", 60, "ESPBounty")
+CreateToggle(ScrollESP, "ESP Level", 110, "ESPLevel")
+CreateToggle(ScrollESP, "ESP Team", 160, "ESPTeam")
+CreateToggle(ScrollESP, "ESP Health", 210, "ESPHealth") -- NUEVO
+CreateToggle(ScrollESP, "Infinite ESP Range", 260, "ESPInfiniteRange") -- NUEVO
+
+-- ========== TAB PLAYER LIST (NUEVO) ==========
+local ScrollPlayerList = Scrolls["PlayerList"]
+
+local PlayerListTitle = Instance.new("TextLabel")
+PlayerListTitle.Name = "Title"
+PlayerListTitle.Size = UDim2.new(1, -20, 0, 30)
+PlayerListTitle.Position = UDim2.new(0, 10, 0, 10)
+PlayerListTitle.BackgroundTransparency = 1
+PlayerListTitle.Text = "🎯 Select Player for Auto Bounty"
+PlayerListTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
+PlayerListTitle.TextSize = 16
+PlayerListTitle.Font = Enum.Font.GothamBlack
+PlayerListTitle.Parent = ScrollPlayerList
+
+local PlayerListContainer = Instance.new("Frame")
+PlayerListContainer.Name = "Container"
+PlayerListContainer.Size = UDim2.new(1, -20, 1, -100)
+PlayerListContainer.Position = UDim2.new(0, 10, 0, 50)
+PlayerListContainer.BackgroundColor3 = Color3.fromRGB(30, 30, 45)
+PlayerListContainer.BorderSizePixel = 0
+PlayerListContainer.Parent = ScrollPlayerList
+
+local ContainerCorner = Instance.new("UICorner")
+ContainerCorner.CornerRadius = UDim.new(0, 10)
+ContainerCorner.Parent = PlayerListContainer
+
+local PlayerListLayout = Instance.new("UIListLayout")
+PlayerListLayout.SortOrder = Enum.SortOrder.Name
+PlayerListLayout.Padding = UDim.new(0, 5)
+PlayerListLayout.Parent = PlayerListContainer
+
+-- Función para actualizar lista de jugadores
+local function UpdatePlayerList()
+    -- Limpiar lista anterior
+    for _, btn in pairs(PlayerListButtons) do
+        btn:Destroy()
+    end
+    PlayerListButtons = {}
+    
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer then
+            local playerBtn = Instance.new("TextButton")
+            playerBtn.Name = player.Name
+            playerBtn.Size = UDim2.new(1, -10, 0, 40)
+            playerBtn.Position = UDim2.new(0, 5, 0, 0)
+            playerBtn.BackgroundColor3 = (SelectedPlayer == player) and Color3.fromRGB(150, 70, 220) or Color3.fromRGB(50, 50, 70)
+            playerBtn.BorderSizePixel = 0
+            
+            -- Info del jugador
+            local level = 0
+            local bounty = 0
+            pcall(function()
+                level = player:FindFirstChild("Data") and player.Data:FindFirstChild("Level") and player.Data.Level.Value or 0
+                bounty = player:FindFirstChild("Data") and player.Data:FindFirstChild("Bounty") and player.Data.Bounty.Value or 0
+            end)
+            
+            local bountyText = bounty >= 1000000 and string.format("%.1fM", bounty/1000000) or bounty >= 1000 and string.format("%.1fK", bounty/1000) or tostring(bounty)
+            playerBtn.Text = player.Name .. " | Lv." .. level .. " | $" .. bountyText
+            playerBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            playerBtn.TextSize = 13
+            playerBtn.Font = Enum.Font.GothamBold
+            playerBtn.Parent = PlayerListContainer
+            
+            local btnCorner = Instance.new("UICorner")
+            btnCorner.CornerRadius = UDim.new(0, 8)
+            btnCorner.Parent = playerBtn
+            
+            playerBtn.MouseButton1Click:Connect(function()
+                if SelectedPlayer == player then
+                    SelectedPlayer = nil
+                    Config.AutoBountyTarget = nil
+                    playerBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 70)
+                else
+                    SelectedPlayer = player
+                    Config.AutoBountyTarget = player.Name
+                    -- Actualizar colores
+                    for _, btn in pairs(PlayerListButtons) do
+                        btn.BackgroundColor3 = Color3.fromRGB(50, 50, 70)
+                    end
+                    playerBtn.BackgroundColor3 = Color3.fromRGB(150, 70, 220)
+                end
+            end)
+            
+            table.insert(PlayerListButtons, playerBtn)
+        end
+    end
+end
+
+-- Actualizar lista cada 5 segundos
+spawn(function()
+    while ScriptRunning do
+        UpdatePlayerList()
+        wait(5)
+    end
+end)
+
+-- Botón de refresh manual
+local RefreshBtn = Instance.new("TextButton")
+RefreshBtn.Name = "RefreshBtn"
+RefreshBtn.Size = UDim2.new(0.45, -5, 0, 35)
+RefreshBtn.Position = UDim2.new(0, 10, 1, -45)
+RefreshBtn.BackgroundColor3 = Color3.fromRGB(100, 100, 150)
+RefreshBtn.BorderSizePixel = 0
+RefreshBtn.Text = "🔄 Refresh List"
+RefreshBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+RefreshBtn.TextSize = 14
+RefreshBtn.Font = Enum.Font.GothamBold
+RefreshBtn.Parent = ScrollPlayerList
+
+local RefreshCorner = Instance.new("UICorner")
+RefreshCorner.CornerRadius = UDim.new(0, 8)
+RefreshCorner.Parent = RefreshBtn
+
+RefreshBtn.MouseButton1Click:Connect(UpdatePlayerList)
+
+-- Botón de clear selection
+local ClearBtn = Instance.new("TextButton")
+ClearBtn.Name = "ClearBtn"
+ClearBtn.Size = UDim2.new(0.45, -5, 0, 35)
+ClearBtn.Position = UDim2.new(0.55, 0, 1, -45)
+ClearBtn.BackgroundColor3 = Color3.fromRGB(255, 100, 100)
+ClearBtn.BorderSizePixel = 0
+ClearBtn.Text = "❌ Clear Selection"
+ClearBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ClearBtn.TextSize = 14
+ClearBtn.Font = Enum.Font.GothamBold
+ClearBtn.Parent = ScrollPlayerList
+
+local ClearCorner = Instance.new("UICorner")
+ClearCorner.CornerRadius = UDim.new(0, 8)
+ClearCorner.Parent = ClearBtn
+
+ClearBtn.MouseButton1Click:Connect(function()
+    SelectedPlayer = nil
+    Config.AutoBountyTarget = nil
+    UpdatePlayerList()
+end)
+
+-- ========== TAB HAKI/V3/V4 ==========
+local ScrollHaki = Scrolls["Haki"]
+CreateToggle(ScrollHaki, "Auto Haki (Smart)", 10, "AutoHaki")
+CreateToggle(ScrollHaki, "Auto Buso (Armor)", 60, "AutoBuso")
+CreateToggle(ScrollHaki, "Auto Ken (Vision)", 110, "AutoKen")
+CreateToggle(ScrollHaki, "Auto PVP on Death", 160, "AutoPvPOnDeath")
+CreateToggle(ScrollHaki, "Auto V3", 210, "AutoV3")
+CreateToggle(ScrollHaki, "Auto V4", 260, "AutoV4")
+
+CreateSlider(ScrollHaki, "Haki Range", 320, 100, 5000, "HakiRange", " studs")
+CreateSlider(ScrollHaki, "V4 Interval", 380, 10, 120, "V4Interval", " sec")
+
+-- ========== TAB SETTINGS ==========
+local ScrollSettings = Scrolls["Settings"]
+
+local SettingsTitle = Instance.new("TextLabel")
+SettingsTitle.Name = "Title"
+SettingsTitle.Size = UDim2.new(1, -20, 0, 30)
+SettingsTitle.Position = UDim2.new(0, 10, 0, 10)
+SettingsTitle.BackgroundTransparency = 1
+SettingsTitle.Text = "⚙️ Settings & Configuration"
+SettingsTitle.TextColor3 = Color3.fromRGB(255, 215, 0)
+SettingsTitle.TextSize = 18
+SettingsTitle.Font = Enum.Font.GothamBlack
+SettingsTitle.Parent = ScrollSettings
+
+-- Botón Save Config
+local SaveConfigBtn = Instance.new("TextButton")
+SaveConfigBtn.Name = "SaveConfig"
+SaveConfigBtn.Size = UDim2.new(1, -20, 0, 50)
+SaveConfigBtn.Position = UDim2.new(0, 10, 0, 50)
+SaveConfigBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 255)
+SaveConfigBtn.BorderSizePixel = 0
+SaveConfigBtn.Text = "💾 SAVE CONFIGURATION"
+SaveConfigBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+SaveConfigBtn.TextSize = 18
+SaveConfigBtn.Font = Enum.Font.GothamBlack
+SaveConfigBtn.Parent = ScrollSettings
+
+local SaveConfigCorner = Instance.new("UICorner")
+SaveConfigCorner.CornerRadius = UDim.new(0, 12)
+SaveConfigCorner.Parent = SaveConfigBtn
+
+local SaveConfigStroke = Instance.new("UIStroke")
+SaveConfigStroke.Color = Color3.fromRGB(0, 200, 255)
+SaveConfigStroke.Thickness = 3
+SaveConfigStroke.Parent = SaveConfigBtn
+
+SaveConfigBtn.MouseButton1Click:Connect(function()
+    local saved = SaveConfig()
+    if saved then
+        SaveConfigBtn.Text = "✅ CONFIG SAVED!"
+        SaveConfigBtn.BackgroundColor3 = Color3.fromRGB(0, 255, 100)
+        wait(2)
+        SaveConfigBtn.Text = "💾 SAVE CONFIGURATION"
+        SaveConfigBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 255)
+    else
+        SaveConfigBtn.Text = "❌ SAVE FAILED!"
+        SaveConfigBtn.BackgroundColor3 = Color3.fromRGB(255, 50, 50)
+        wait(2)
+        SaveConfigBtn.Text = "💾 SAVE CONFIGURATION"
+        SaveConfigBtn.BackgroundColor3 = Color3.fromRGB(0, 150, 255)
+    end
+end)
+
+-- Botón Reset Config
+local ResetConfigBtn = Instance.new("TextButton")
+ResetConfigBtn.Name = "ResetConfig"
+ResetConfigBtn.Size = UDim2.new(1, -20, 0, 40)
+ResetConfigBtn.Position = UDim2.new(0, 10, 0, 110)
+ResetConfigBtn.BackgroundColor3 = Color3.fromRGB(255, 100, 100)
+ResetConfigBtn.BorderSizePixel = 0
+ResetConfigBtn.Text = "🔄 Reset to Defaults"
+ResetConfigBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+ResetConfigBtn.TextSize = 16
+ResetConfigBtn.Font = Enum.Font.GothamBold
+ResetConfigBtn.Parent = ScrollSettings
+
+local ResetCorner = Instance.new("UICorner")
+ResetCorner.CornerRadius = UDim.new(0, 10)
+ResetCorner.Parent = ResetConfigBtn
+
+ResetConfigBtn.MouseButton1Click:Connect(function()
+    Config = table.clone(DefaultConfig)
+    SaveConfig()
+    ResetConfigBtn.Text = "✅ Reset Complete!"
+    wait(1)
+    ResetConfigBtn.Text = "🔄 Reset to Defaults"
+end)
+
+-- Info
+local SettingsInfo = Instance.new("TextLabel")
+SettingsInfo.Name = "Info"
+SettingsInfo.Size = UDim2.new(1, -20, 0, 150)
+SettingsInfo.Position = UDim2.new(0, 10, 0, 170)
+SettingsInfo.BackgroundTransparency = 1
+SettingsInfo.Text = "📌 Instructions:\n\n1. All features are OFF by default\n2. Enable what you need\n3. Click SAVE CONFIGURATION to save\n4. Your settings will persist next time\n\n💡 Tip: Use Player List to target specific players for bounty hunting!"
+SettingsInfo.TextColor3 = Color3.fromRGB(200, 200, 200)
+SettingsInfo.TextSize = 13
+SettingsInfo.Font = Enum.Font.Gotham
+SettingsInfo.TextWrapped = true
+SettingsInfo.TextXAlignment = Enum.TextXAlignment.Left
+SettingsInfo.Parent = ScrollSettings
+
+-- ========== FUNCIONALIDAD TABS ==========
+local function SwitchTab(tabName)
+    for name, scroll in pairs(Scrolls) do
+        scroll.Visible = (name == tabName)
+    end
+    
+    TabAuto.BackgroundColor3 = (tabName == "Auto") and Color3.fromRGB(150, 70, 220) or Color3.fromRGB(60, 40, 90)
+    TabESP.BackgroundColor3 = (tabName == "ESP") and Color3.fromRGB(150, 70, 220) or Color3.fromRGB(60, 40, 90)
+    TabPlayerList.BackgroundColor3 = (tabName == "PlayerList") and Color3.fromRGB(150, 70, 220) or Color3.fromRGB(60, 40, 90)
+    TabHaki.BackgroundColor3 = (tabName == "Haki") and Color3.fromRGB(150, 70, 220) or Color3.fromRGB(60, 40, 90)
+    TabSettings.BackgroundColor3 = (tabName == "Settings") and Color3.fromRGB(150, 70, 220) or Color3.fromRGB(60, 40, 90)
+end
+
+TabAuto.MouseButton1Click:Connect(function() SwitchTab("Auto") end)
+TabESP.MouseButton1Click:Connect(function() SwitchTab("ESP") end)
+TabPlayerList.MouseButton1Click:Connect(function() SwitchTab("PlayerList") end)
+TabHaki.MouseButton1Click:Connect(function() SwitchTab("Haki") end)
+TabSettings.MouseButton1Click:Connect(function() SwitchTab("Settings") end)
+
+-- Mostrar Auto por defecto
+SwitchTab("Auto")
+
+-- ========== BOTONES MINIMIZAR/CERRAR ==========
+MinBtn.MouseButton1Click:Connect(function()
+    IsMinimized = true
+    MainFrame.Visible = false
+end)
+
+CloseBtn.MouseButton1Click:Connect(function()
+    ScriptRunning = false
+    ScreenGui:Destroy()
+end)
+
+-- Logo F para restaurar (solo visible cuando minimizado)
+local LogoButton = Instance.new("TextButton")
+LogoButton.Name = "LogoF"
+LogoButton.Size = UDim2.new(0, 60, 0, 60)
+LogoButton.Position = UDim2.new(0, 20, 0.5, -30)
+LogoButton.BackgroundColor3 = Color3.fromRGB(255, 215, 0)
+LogoButton.BorderSizePixel = 0
+LogoButton.Text = "F"
+LogoButton.TextColor3 = Color3.fromRGB(0, 0, 0)
+LogoButton.TextSize = 36
+LogoButton.Font = Enum.Font.GothamBlack
+LogoButton.Visible = false
+LogoButton.Active = true
+LogoButton.Draggable = true
+LogoButton.Parent = ScreenGui
+
+local LogoCorner = Instance.new("UICorner")
+LogoCorner.CornerRadius = UDim.new(1, 0)
+LogoCorner.Parent = LogoButton
+
+local LogoStroke = Instance.new("UIStroke")
+LogoStroke.Color = Color3.fromRGB(255, 255, 255)
+LogoStroke.Thickness = 3
+LogoStroke.Parent = LogoButton
+
+LogoButton.MouseButton1Click:Connect(function()
+    IsMinimized = false
+    MainFrame.Visible = true
+end)
+
+-- Drag del frame principal
+local dragging = false
+local dragStart, startPos
+
+TopBar.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = true
+        dragStart = input.Position
+        startPos = MainFrame.Position
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+        local delta = input.Position - dragStart
+        MainFrame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragging = false
+    end
+end)
+
+-- ========== FUNCIONES DEL JUEGO ==========
+local function IsInSafeZoneFunc(player)
+    if not Config.SafeZoneCheck then return false end
+    local success, result = pcall(function()
+        if player.Character and player.Character:FindFirstChild("HumanoidRootPart") then
+            local pos = player.Character.HumanoidRootPart.Position
+            local safeZones = {
+                Vector3.new(-7894, 5547, -380),
+                Vector3.new(-1186, 25, 150),
+                Vector3.new(0, 1500, 0),
+                Vector3.new(-12500, 400, -7500), -- Mansion
+            }
+            for _, zone in pairs(safeZones) do
+                if (pos - zone).Magnitude < 150 then return true end
+            end
+        end
+        return false
+    end)
+    return success and result
+end
+
+local function HasPvPEnabled(player)
+    if not Config.PvPCheck then return true end
+    local success, result = pcall(function()
+        local data = player:FindFirstChild("Data")
+        if data then
+            local pvp = data:FindFirstChild("PvpEnabled")
+            if pvp then return pvp.Value end
+        end
+        return not IsInSafeZoneFunc(player)
+    end)
+    return success and result
+end
+
+local function GetLevel(player)
+    local success, result = pcall(function()
+        local data = player:FindFirstChild("Data")
+        if data then
+            local level = data:FindFirstChild("Level")
+            if level then return level.Value end
+        end
+        return 0
+    end)
+    return success and result or 0
+end
+
+local function GetBounty(player)
+    local success, result = pcall(function()
+        local data = player:FindFirstChild("Data")
+        if data then
+            local bounty = data:FindFirstChild("Bounty")
+            if bounty then return bounty.Value end
+        end
+        return 0
+    end)
+    return success and result or 0
+end
+
+local function GetHealth(player)
+    local success, result = pcall(function()
+        if player.Character and player.Character:FindFirstChild("Humanoid") then
+            return player.Character.Humanoid.Health
+        end
+        return 0
+    end)
+    return success and result or 0
+end
+
+local function GetMaxHealth(player)
+    local success, result = pcall(function()
+        if player.Character and player.Character:FindFirstChild("Humanoid") then
+            return player.Character.Humanoid.MaxHealth
+        end
+        return 100
+    end)
+    return success and result or 100
+end
+
+-- ========== PORTALES INTELIGENTES ==========
+local function FindBestPortal(enemyPos)
+    if not Config.UsePortals then return nil end
+    
+    local myPos = HumanoidRootPart.Position
+    local distToEnemy = (enemyPos - myPos).Magnitude
+    
+    if distToEnemy < Config.PortalMaxDistance then
+        return nil
+    end
+    
+    local bestPortal = nil
+    local minDist = Config.PortalEnemyRadius
+    
+    for name, portalPos in pairs(Portals) do
+        local distEnemyToPortal = (enemyPos - portalPos).Magnitude
+        
+        if distEnemyToPortal < minDist then
+            local distToPortal = (portalPos - myPos).Magnitude
+            if distToPortal > 1000 then
+                bestPortal = portalPos
+                minDist = distEnemyToPortal
+            end
+        end
+    end
+    
+    return bestPortal
+end
+
+-- ========== ESP CON RANGO INFINITO ==========
+local function CreateESP(player)
+    if player == LocalPlayer or ESPObjects[player] then return end
+    if not player.Character then return end
+    
+    local hrp = player.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    
+    local billboard = Instance.new("BillboardGui")
+    billboard.Name = "ESP_" .. player.Name
+    billboard.AlwaysOnTop = true
+    billboard.Size = UDim2.new(0, 280, 0, 120)
+    billboard.StudsOffset = Vector3.new(0, 5, 0)
+    
+    -- Rango infinito si está activado
+    if Config.ESPInfiniteRange then
+        billboard.MaxDistance = math.huge
+    else
+        billboard.MaxDistance = 2000
+    end
+    
+    billboard.Parent = ScreenGui
+    
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.Size = UDim2.new(1, 0, 0, 20)
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    nameLabel.TextSize = 16
+    nameLabel.Font = Enum.Font.GothamBold
+    nameLabel.TextStrokeTransparency = 0.3
+    nameLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    nameLabel.Parent = billboard
+    
+    local bountyLabel = Instance.new("TextLabel")
+    bountyLabel.Size = UDim2.new(1, 0, 0, 18)
+    bountyLabel.Position = UDim2.new(0, 0, 0, 20)
+    bountyLabel.BackgroundTransparency = 1
+    bountyLabel.TextColor3 = Color3.fromRGB(255, 215, 0)
+    bountyLabel.TextSize = 14
+    bountyLabel.Font = Enum.Font.GothamBold
+    bountyLabel.TextStrokeTransparency = 0.3
+    bountyLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    bountyLabel.Parent = billboard
+    
+    local levelLabel = Instance.new("TextLabel")
+    levelLabel.Size = UDim2.new(1, 0, 0, 18)
+    levelLabel.Position = UDim2.new(0, 0, 0, 38)
+    levelLabel.BackgroundTransparency = 1
+    levelLabel.TextColor3 = Color3.fromRGB(0, 255, 100)
+    levelLabel.TextSize = 14
+    levelLabel.Font = Enum.Font.GothamBold
+    levelLabel.TextStrokeTransparency = 0.3
+    levelLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    levelLabel.Parent = billboard
+    
+    local healthLabel = Instance.new("TextLabel")
+    healthLabel.Size = UDim2.new(1, 0, 0, 18)
+    healthLabel.Position = UDim2.new(0, 0, 0, 56)
+    healthLabel.BackgroundTransparency = 1
+    healthLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
+    healthLabel.TextSize = 14
+    healthLabel.Font = Enum.Font.GothamBold
+    healthLabel.TextStrokeTransparency = 0.3
+    healthLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    healthLabel.Parent = billboard
+    
+    local teamLabel = Instance.new("TextLabel")
+    teamLabel.Size = UDim2.new(1, 0, 0, 18)
+    teamLabel.Position = UDim2.new(0, 0, 0, 74)
+    teamLabel.BackgroundTransparency = 1
+    teamLabel.TextColor3 = Color3.fromRGB(100, 200, 255)
+    teamLabel.TextSize = 14
+    teamLabel.Font = Enum.Font.GothamBold
+    teamLabel.TextStrokeTransparency = 0.3
+    teamLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    teamLabel.Parent = billboard
+    
+    ESPObjects[player] = {
+        Billboard = billboard,
+        NameLabel = nameLabel,
+        BountyLabel = bountyLabel,
+        LevelLabel = levelLabel,
+        HealthLabel = healthLabel,
+        TeamLabel = teamLabel
+    }
+end
+
+local function UpdateESP()
+    for player, obj in pairs(ESPObjects) do
+        if not player.Parent or not player.Character then
+            obj.Billboard:Destroy()
+            ESPObjects[player] = nil
+            continue
+        end
+        
+        local hrp = player.Character:FindFirstChild("HumanoidRootPart")
+        if not hrp then
+            obj.Billboard.Enabled = false
+            continue
+        end
+        
+        obj.Billboard.Adornee = hrp
+        obj.Billboard.Enabled = true
+        
+        -- Mantener tamaño constante independiente de la distancia
+        local distance = (hrp.Position - HumanoidRootPart.Position).Magnitude
+        if Config.ESPInfiniteRange then
+            -- Escala inversa para mantener tamaño constante
+            local scale = math.clamp(distance / 100, 1, 10)
+            obj.Billboard.Size = UDim2.new(0, 280 / scale, 0, 120 / scale)
+        end
+        
+        local inSafe = IsInSafeZoneFunc(player)
+        local hasPvP = HasPvPEnabled(player)
+        
+        if Config.ESPName then
+            local status = ""
+            if inSafe then status = " [SAFE]" end
+            if not hasPvP then status = status .. " [NO PVP]" end
+            obj.NameLabel.Text = player.Name .. status
+            obj.NameLabel.TextColor3 = inSafe and Color3.fromRGB(255, 100, 100) or Color3.fromRGB(255, 255, 255)
+        else
+            obj.NameLabel.Text = ""
+        end
+        
+        if Config.ESPBounty then
+            local bounty = GetBounty(player)
+            if bounty >= 1000000 then
+                obj.BountyLabel.Text = string.format("Bounty: %.2fM", bounty/1000000)
+            elseif bounty >= 1000 then
+                obj.BountyLabel.Text = string.format("Bounty: %.1fK", bounty/1000)
+            else
+                obj.BountyLabel.Text = "Bounty: " .. bounty
+            end
+        else
+            obj.BountyLabel.Text = ""
+        end
+        
+        if Config.ESPLevel then
+            obj.LevelLabel.Text = "Level: " .. GetLevel(player)
+        else
+            obj.LevelLabel.Text = ""
+        end
+        
+        if Config.ESPHealth then
+            local hp = GetHealth(player)
+            local maxHp = GetMaxHealth(player)
+            obj.HealthLabel.Text = string.format("HP: %.0f/%.0f", hp, maxHp)
+            -- Color según la vida
+            local healthPercent = hp / maxHp
+            if healthPercent > 0.6 then
+                obj.HealthLabel.TextColor3 = Color3.fromRGB(0, 255, 100)
+            elseif healthPercent > 0.3 then
+                obj.HealthLabel.Label.TextColor3 = Color3.fromRGB(255, 255, 0)
+            else
+                obj.HealthLabel.TextColor3 = Color3.fromRGB(255, 0, 0)
+            end
+        else
+            obj.HealthLabel.Text = ""
+        end
+        
+        if Config.ESPTeam then
+            obj.TeamLabel.Text = "Team: " .. (player.Team and player.Team.Name or "None")
+        else
+            obj.TeamLabel.Text = ""
+        end
+    end
+end
+
+-- ESP Loops
+for _, player in pairs(Players:GetPlayers()) do
+    if player ~= LocalPlayer then CreateESP(player) end
+end
+
+Players.PlayerAdded:Connect(function(player)
+    wait(2)
+    CreateESP(player)
+end)
+
+spawn(function()
+    while ScriptRunning do
+        for _, player in pairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and not ESPObjects[player] then
+                CreateESP(player)
+            end
+        end
+        UpdateESP()
+        wait(0.3)
+    end
+end)
+
+-- ========== COMBATE MEJORADO ==========
+-- FAST ATTACK TIPO QUANTUM ONYX
+local FastAttackConnection = nil
+local function StartFastAttack()
+    if FastAttackConnection then return end
+    
+    FastAttackConnection = RunService.Heartbeat:Connect(function()
+        if not Config.FastAttack then return end
+        if not CurrentTarget then return end
+        
+        pcall(function()
+            -- Múltiples clicks rápidos simulando el Quantum Onyx
+            for i = 1, 3 do
+                VirtualInputManager:SendMouseButtonEvent(0, 0, 0, true, game, 0)
+                VirtualInputManager:SendMouseButtonEvent(0, 0, 0, false, game, 0)
+            end
+        end)
+    end)
+end
+
+local function StopFastAttack()
+    if FastAttackConnection then
+        FastAttackConnection:Disconnect()
+        FastAttackConnection = nil
+    end
+end
+
+-- Auto equip combat al inicio
+if Config.AutoCombat then
+    EquipCombat()
+end
+
+-- Auto switch a fruta cuando acaben skills de melee
+local function SwitchToFruit()
+    pcall(function()
+        local backpack = LocalPlayer:FindFirstChild("Backpack")
+        if backpack then
+            for _, tool in pairs(backpack:GetChildren()) do
+                if tool:IsA("Tool") and tool.Name:find("Fruit") or tool.Name:find("Blox") then
+                    FruitTool = tool
+                    LocalPlayer.Character.Humanoid:EquipTool(tool)
+                    CurrentSkillSet = FruitSkills
+                    break
+                end
+            end
+        end
+    end)
+end
+
+local function SwitchToMelee()
+    pcall(function()
+        if CombatTool then
+            LocalPlayer.Character.Humanoid:EquipTool(CombatTool)
+            CurrentSkillSet = MeleeSkills
+        end
+    end)
+end
+
+-- GetTarget mejorado con Player List
+local function GetTarget()
+    -- Si hay un target seleccionado en Player List, perseguir solo ese
+    if Config.AutoBountyTarget and SelectedPlayer then
+        if SelectedPlayer.Parent and SelectedPlayer.Character then
+            local level = GetLevel(SelectedPlayer)
+            if level >= Config.MinLevel then
+                if not IsInSafeZoneFunc(SelectedPlayer) and HasPvPEnabled(SelectedPlayer) then
+                    if SelectedPlayer.Character:FindFirstChild("Humanoid") then
+                        if SelectedPlayer.Character.Humanoid.Health > 0 then
+                            if SelectedPlayer.Character:FindFirstChild("HumanoidRootPart") then
+                                return SelectedPlayer
+                            end
+                        end
+                    end
+                end
+            end
+        else
+            -- Jugador se salió, limpiar selección
+            SelectedPlayer = nil
+            Config.AutoBountyTarget = nil
+        end
+        return nil
+    end
+    
+    -- Modo normal - buscar cualquier objetivo
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and player.Team ~= LocalPlayer.Team then
+            local level = GetLevel(player)
+            if level >= Config.MinLevel then
+                if not IsInSafeZoneFunc(player) and HasPvPEnabled(player) then
+                    if player.Character and player.Character:FindFirstChild("Humanoid") then
+                        if player.Character.Humanoid.Health > 0 then
+                            if player.Character:FindFirstChild("HumanoidRootPart") then
+                                return player
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function ExpandHitbox(target)
+    if not Config.HitboxExpander or not target or not target.Character then return end
+    local hrp = target.Character:FindFirstChild("HumanoidRootPart")
+    if hrp then
+        hrp.Size = Vector3.new(50, 50, 50)
+        hrp.Transparency = 0.8
+    end
+end
+
+local function AutoAim(target)
+    if not Config.AutoAim or not target or not target.Character then return end
+    local hrp = target.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    local targetPos = hrp.Position + Vector3.new(0, 3, 0)
+    HumanoidRootPart.CFrame = CFrame.lookAt(HumanoidRootPart.Position, targetPos)
+end
+
+-- Sistema de skills mejorado
+local function UseSkills()
+    if not Config.AutoSkills then return end
+    if IsUsingSkill then return end
+    
+    IsUsingSkill = true
+    local currentTime = tick()
+    if currentTime - LastSkillTime < 1.5 then 
+        IsUsingSkill = false
+        return 
+    end
+    
+    local skill = CurrentSkillSet[SkillIndex]
+    VirtualInputManager:SendKeyEvent(true, Enum.KeyCode[skill], false, game)
+    wait(0.1)
+    VirtualInputManager:SendKeyEvent(false, Enum.KeyCode[skill], false, game)
+    
+    SkillIndex = SkillIndex + 1
+    
+    -- Si acabamos las skills del set actual
+    if SkillIndex > #CurrentSkillSet then
+        SkillIndex = 1
+        
+        -- Cambiar entre melee y fruta
+        if CurrentSkillSet == MeleeSkills then
+            if Config.AutoFruitSkills then
+                SwitchToFruit()
+                CurrentSkillSet = FruitSkills
+            end
+        else
+            SwitchToMelee()
+            CurrentSkillSet = MeleeSkills
+        end
+        
+        wait(0.5)
+    end
+    
+    LastSkillTime = currentTime
+    IsUsingSkill = false
+end
+
+local function Movement360(target)
+    if not Config.TriangleMovement or not target or not target.Character then return end
+    
+    local hrp = target.Character:FindFirstChild("HumanoidRootPart")
+    if not hrp then return end
+    
+    MovementAngle = MovementAngle + math.rad(12)
+    local radius = 8
+    local height = 6
+    
+    local offset = Vector3.new(
+        math.cos(MovementAngle) * radius,
+        math.sin(MovementAngle * 1.5) * height + 5,
+        math.sin(MovementAngle) * radius
+    )
+    
+    local randomOffset = Vector3.new(
+        math.sin(tick() * 4) * 2,
+        math.cos(tick() * 3) * 2,
+        math.sin(tick() * 5) * 2
+    )
+    
+    local newPos = hrp.Position + offset + randomOffset
+    
+    if not IsUsingSkill then
+        HumanoidRootPart.CFrame = CFrame.new(newPos, hrp.Position)
+    end
+end
+
+local function SmartTP(targetPos)
+    local dist = (targetPos - HumanoidRootPart.Position).Magnitude
+    
+    if dist > Config.PortalMaxDistance then
+        local portal = FindBestPortal(targetPos)
+        if portal then
+            HumanoidRootPart.CFrame = CFrame.new(portal)
+            wait(0.3)
+            return
+        end
+    end
+    
+    if dist > 20 then
+        local speed = math.min(250, dist * 2)
+        local time = math.max(0.3, dist / speed)
+        local tween = TweenService:Create(HumanoidRootPart, TweenInfo.new(time, Enum.EasingStyle.Linear), {
+            CFrame = CFrame.new(targetPos)
+        })
+        tween:Play()
+        tween.Completed:Wait()
+    elseif dist > 8 then
+        HumanoidRootPart.CFrame = CFrame.new(targetPos)
+    end
+end
+
+-- ========== SAFE ZONE INTELIGENTE ==========
+local function CheckSafeZone()
+    if not Config.SafeZoneCheck then return end
+    
+    local currentHealth = Humanoid.Health
+    
+    -- Subir a safe zone si vida baja de 2000
+    if currentHealth <= Config.SafeZoneHealth and not IsInSafeZone then
+        IsInSafeZone = true
+        -- Subir sin importar nada
+        pcall(function()
+            HumanoidRootPart.CFrame = CFrame.new(Config.SafeZonePos)
+            HumanoidRootPart.Anchored = true -- Inmovilizar temporalmente
+            wait(0.5)
+            HumanoidRootPart.Anchored = false
+        end)
+    end
+    
+    -- Volver a pelear si vida sube a 9000
+    if IsInSafeZone and currentHealth >= Config.ReturnHealth then
+        IsInSafeZone = false
+        CurrentTarget = nil -- Buscar nuevo objetivo
+    end
+end
+
+-- ========== MAIN LOOP MEJORADO ==========
+spawn(function()
+    while ScriptRunning do
+        if IsDead then
+            wait(1)
+            continue
+        end
+        
+        -- Verificar safe zone
+        CheckSafeZone()
+        
+        if IsInSafeZone then
+            wait(0.5)
+            continue
+        end
+        
+        -- Auto dodge
+        if Config.AutoDodge then
+            DetectAndDodge()
+        end
+        
+        -- Server hop
+        local elapsed = tick() - ServerHopTimer
+        if elapsed >= Config.ServerHopInterval and Config.ServerHop then
+            ServerHopTimer = tick()
+            IsInSafeZoneBeforeHop = false
+            pcall(function()
+                local url = "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?sortOrder=Asc&limit=100"
+                local response = game:HttpGet(url)
+                local data = HttpService:JSONDecode(response)
+                local servers = {}
+                for _, server in pairs(data.data) do
+                    if server.playing < server.maxPlayers and server.id ~= game.JobId then
+                        table.insert(servers, server)
+                    end
+                end
+                if #servers > 0 then
+                    local selected = servers[math.random(1, #servers)]
+                    TeleportService:TeleportToPlaceInstance(game.PlaceId, selected.id, LocalPlayer)
+                end
+            end)
+        end
+        
+        -- Auto Bounty
+        if Config.AutoBounty then
+            CurrentTarget = GetTarget()
+            
+            if CurrentTarget and CurrentTarget.Character then
+                local hrp = CurrentTarget.Character:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    local dist = (hrp.Position - HumanoidRootPart.Position).Magnitude
+                    
+                    ExpandHitbox(CurrentTarget)
+                    
+                    if dist > 15 then
+                        local behind = hrp.CFrame * CFrame.new(0, 0, 8)
+                        SmartTP(behind.Position + Vector3.new(0, 8, 0))
+                    end
+                    
+                    if dist <= 20 then
+                        Movement360(CurrentTarget)
+                    end
+                    
+                    AutoAim(CurrentTarget)
+                    
+                    -- Fast Attack Quantum Onyx style
+                    if Config.FastAttack then
+                        StartFastAttack()
+                    else
+                        StopFastAttack()
+                    end
+                    
+                    if dist < 25 then
+                        UseSkills()
+                    end
+                end
+            else
+                StopFastAttack()
+            end
+        else
+            StopFastAttack()
+        end
+        
+        wait(0.03)
+    end
+end)
+
+-- Anti AFK
+game:GetService("Players").LocalPlayer.Idled:Connect(function()
+    game:GetService("VirtualUser"):CaptureController()
+    game:GetService("VirtualUser"):ClickButton2(Vector2.new())
+end)
+
+print("Flex_UI v6.0 | Delta Edition | Loaded!")
+print("All features disabled by default - Enable what you need!")
